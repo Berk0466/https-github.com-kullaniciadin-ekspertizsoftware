@@ -1,0 +1,38 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Yönetim • Ekspertiz Software</title><link rel="stylesheet" href="/style.css">
+<body class="admin"><header class="wrap"><a class="brand" href="/panel"><i>BS</i>Ekspertiz<span>Software</span></a><nav><a href="/" target="_blank" rel="noopener">Siteyi gör ↗</a><form action="/cikis" method="post"><button class="soft">Çıkış</button></form></nav></header>
+<main class="wrap layout"><div class="rail"><small>YÖNETİM</small><div id="menu"></div></div>
+<div class="content"><div class="row"><h2 id="heading">Genel bakış</h2><small id="storage">BAĞLANIYOR</small></div>
+<div id="message" role="status"></div>
+<details id="setup" hidden class="alert"><summary>Kalıcı depolama bekleniyor • Kurulumu göster</summary><p>Duyuru ve eski ZIP’in erişim ayarını şimdi kaydedebilirsin. Diğer alanlar için bir defaya mahsus özel depolama bağla.</p><p>Yalnızca bu siteye ait boş bir Supabase projesi kullan. Render → Environment bölümüne SUPABASE_URL ve SUPABASE_SECRET_KEY ekle. Gizli anahtarı kimseyle paylaşma. Kaydedip yeniden yayınladığında özel depo oluşturulur. Eski Cloudflare adresi ayrıca yönetilir.</p></details>
+<div id="workspace" hidden>
+<section data-tab="Genel bakış">
+<div class="banner"><small>EKSPERTİZ SOFTWARE</small><h2 id="headline"></h2><p id="state"></p><button class="white" data-go="1">Siteyi düzenle →</button> <button data-go="2">Sürüm yönetimi</button></div>
+<div class="metrics" id="metrics"></div><div class="box"><h3>Son işlemler</h3><div id="logs"></div></div>
+</section>
+<section data-tab="Site içeriği"><form id="edit" class="box"><h3>Duyuru ve erişim</h3>
+<label>Sitedeki duyuru<textarea name="note" maxlength="250" rows="2"></textarea></label>
+<label>Dosya erişimi<select name="mode"><option value="closed">Kapalı</option><option value="public">Herkese açık</option><option value="licensed" id="licenseOption">Yalnızca indirme anahtarıyla</option></select></label>
+<fieldset><label><input type="checkbox" name="maintenance"> Bakım moduna al</label>
+<h3>Ana sayfa</h3>
+<div class="pair"><label>Başlık<input name="title" maxlength="45" required></label><label>Vurgulu kelime<input name="accent" maxlength="45"></label></div>
+<label>Açıklama<textarea rows="4" name="description" maxlength="600"></textarea></label>
+<label>İndirme düğmesi<input name="button" required maxlength="45"></label>
+<label>Kurulum talimatı<textarea name="guide" rows="3" maxlength="800"></textarea></label>
+<label>Destek e-postası<input type="email" name="email" maxlength="120"></label>
+<label>Fiyat listesi • boşsa gizlenir<textarea name="plans" rows="3" maxlength="500" placeholder="Her satıra bir paket ve fiyat yazın"></textarea></label>
+<h3>Görseller</h3><div id="images" class="pair"></div>
+</fieldset>
+<div class="actions"><button>Kaydet ve yayınla</button><button type="button" id="undo" class="soft">Önceki içeriği geri al</button></div></form></section>
+<section data-tab="Dosyalar"><form id="upload" class="box"><h3>Yeni sürüm ekle</h3>
+<p>Yalnızca müşteriye verilecek paketi seç. Yönetim aracını, kaynak kodunu veya özel anahtarları ekleme. Yüklenen dosya önce taslak olarak saklanır.</p>
+<fieldset><label>Windows paketi • ZIP veya EXE, en fazla 48 MB<input type="file" name="file" accept=".zip,.exe" required></label><label>Sürüm numarası<input name="version" required maxlength="24" placeholder="3.2.0"></label>
+<label>Sürüm notları<textarea name="notes" maxlength="500"></textarea></label><button>Dosyayı yükle</button><progress id="bar" hidden></progress></fieldset></form>
+<div class="box"><h3>Sürüm geçmişi</h3><div id="files"></div></div>
+<div class="box"><h3>Kurulu uygulamaları güncelleme</h3><p>Burada sadece sitedeki yükleyici değişir. İmzalı zorunlu güncelleme için bilgisayarındaki BS_YAYIN aracını kullan. Eski 3.0 sürümü otomatik güncellemeyi desteklemez.</p></div></section>
+<section data-tab="Lisanslar"><form class="box" id="add"><h3>İndirme anahtarı oluştur</h3><p>Bu anahtar sadece site indirmelerini denetler. Kurulu Windows uygulamasına erişimi değiştirmez.</p><fieldset><div class="pair"><label>Müşteri etiketi<input required name="name" maxlength="80"></label><label>Süre (gün)<input name="days" type="number" required min="1" max="3650" value="30"></label></div><button>Anahtar oluştur</button></fieldset></form>
+<div class="box"><h3>Müşteriler</h3><input id="search" type="search" placeholder="Etiket veya son 5 karakterle ara" aria-label="Müşteri ara"><div id="users"></div></div></section>
+<section data-tab="Tahsilatlar"><div class="box"><h3>Manuel tahsilat defteri</h3><p>Müşteriler bölümünden alınan ödemeyi gir. Banka veya karttan para çekilmez. Bu kayıtlar fatura yerine geçmez.</p><div id="orders"></div></div></section>
+<section data-tab="İşlem geçmişi"><div class="box"><h3>Son 80 değişiklik</h3><div id="all"></div></div></section>
+</div></div></main>
+<dialog id="secret"><h3>Anahtar hazır</h3><p>Bu kod yalnızca bir kez görünür. Güvenli bir yere kaydet.</p><input id="code" readonly><form method="dialog"><button>Kapat</button></form></dialog>
+<script src="/panel.js"></script></body></html>
