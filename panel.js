@@ -4,7 +4,7 @@ let data,busy=false,photos={},dirty=false;
 function message(t,bad=false){$('message').className=t?bad?'alert error':'alert ok':'';$('message').textContent=t}
 function go(i){
  tabs.forEach((s,j)=>{s.hidden=j!==i;$('menu').children[j].setAttribute('aria-pressed',i===j)});
- $('heading').textContent=tabs[i].dataset.tab;window.scrollTo(0,0)
+ $('heading').textContent=tabs[i].dataset.tab; if(tabs[i].dataset.tab==='Bilgisayar kontrolü')$('workspace').hidden=false;else if(!data)$('workspace').hidden=true;window.scrollTo(0,0)
 }
 tabs.forEach((s,i)=>{const b=el('button',s.dataset.tab);b.onclick=()=>go(i);$('menu').append(b)});
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>go(+b.dataset.go));go(0);
@@ -85,19 +85,53 @@ $('upload').onsubmit=e=>{e.preventDefault();const {file,version,notes}=Object.fr
 $('add').onsubmit=e=>{e.preventDefault();const {name,days}=Object.fromEntries(new FormData(e.target));submit({action:'add',name,days:+days})};
 $('undo').onclick=()=>confirm('Önceki içerik geri alınacak ve indirme kapatılacak. Devam edilsin mi?')&&submit({action:'restore'});
 
+
 function initRemote(){
- const form=$('remoteForm');if(!form)return;
- const input=$('remoteUrl'),link=$('remoteOpen'),status=$('remoteStatus'),key='bs-remote-private-url-v1';
- function checked(value){
-  const u=new URL(value.trim());
-  if(u.protocol!=='https:'||!u.hostname.endsWith('.ts.net')||u.port!=='8443'||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Kurulumun verdiği https://…ts.net:8443/ adresini gir.');
-  return u.href;
+ const pair=$('rcPair');if(!pair)return;
+ const key='bs-remote-control-v11';let device=null,online=false,working=false,editing=false;
+ const msg=t=>$('rcMessage').textContent=t;
+ function loadDevice(){try{const v=JSON.parse(localStorage.getItem(key));if(v&&/^[0-9a-f]{32}$/.test(v.id)&&/^[0-9a-f]{64}$/.test(v.key))return v}catch{}return null}
+ device=loadDevice();
+ async function call(action,extra={}){
+  const payload=action==='pair'?{action}:{action,id:device?.id,key:device?.key,...extra};
+  const r=await fetch('/remote/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();if(!r.ok)throw Error(d.error||'İşlem başarısız.');return d
  }
- function show(u){input.value=u;link.href=u;link.hidden=false;status.textContent='Özel bağlantı hazır. Bilgisayarın ve Tailscale bağlantısının açık olması gerekir.'}
- try{const v=localStorage.getItem(key);if(v)show(checked(v))}catch{status.textContent='Kaydedilmiş adres okunamadı.'}
- form.onsubmit=e=>{e.preventDefault();try{const u=checked(input.value);show(u);try{localStorage.setItem(key,u)}catch{status.textContent='Bağlantı hazır; tarayıcı adresi kalıcı kaydedemedi.'}}catch(err){status.textContent=err.message;link.hidden=true;link.removeAttribute('href')}};
- $('remoteClear').onclick=()=>{try{localStorage.removeItem(key)}catch{}input.value='';link.removeAttribute('href');link.hidden=true;status.textContent='Adres kaldırıldı.'};
+ function controls(disabled){document.querySelectorAll('[data-rc]').forEach(b=>b.disabled=disabled);$('rcSchedule').querySelector('button').disabled=disabled;$('rcRevoke').disabled=disabled}
+ function visible(){for(const id of ['rcDevice','rcSchedule','rcHistoryBox'])$(id).hidden=!device}
+ async function refresh(){
+  visible();if(!device||working)return;working=true;
+  try{
+   const d=await call('status');online=d.online===true;
+   $('rcName').textContent=d.name||'Bilgisayarım';$('rcStatus').textContent=online?'● Çevrimiçi · '+d.desktop:d.waiting?'Eşleştirme bekleniyor':'● Bağlantı yok';
+   $('rcPending').textContent=d.pending?'Bekleyen işlem: '+(d.pending.action==='shutdown'?'Kapatma':'Yeniden başlatma')+' · '+Math.max(0,Math.ceil(d.pending.at-Date.now()/1000))+' sn':d.command?'Komut iletiliyor…':d.last?(d.last.ok?'Son istek kabul edildi':'Son istek başarısız veya süresi doldu'):'';
+   if(!editing&&d.schedule){$('rcEnabled').checked=d.schedule.enabled;$('rcTime').value=d.schedule.time;$('rcAction').value=d.schedule.action}
+   $('rcHistory').replaceChildren();for(const e of d.events||[])row('rcHistory',e.text,when(e.time));
+   if(online)$('rcCodeBox').hidden=true;
+   controls(!online||!!d.command);
+  }catch(e){online=false;controls(true);$('rcStatus').textContent='Bağlantı yok';msg(e.message)}
+  finally{working=false}
+ }
+ function clear(){try{localStorage.removeItem(key)}catch{}device=null;online=false;$('rcCodeBox').hidden=true;visible();controls(true)}
+ pair.onclick=async()=>{
+  if(working)return;if(device&&!confirm('Mevcut tarayıcı bağlantısı değişecek. Devam edilsin mi?'))return;
+  working=true;try{const d=await call('pair');const next={id:d.id,key:d.key};localStorage.setItem(key,JSON.stringify(next));device=next;$('rcCode').value=d.code;$('rcCodeBox').hidden=false;msg('Kodu Windows kurulum ekranına gir.');visible()}catch(e){msg(e.message)}finally{working=false;refresh()}
+ };
+ $('rcCode').onclick=e=>e.target.select();
+ $('rcForget').onclick=()=>{if(confirm('Bu tarayıcıdaki kontrol anahtarı silinecek. Yeniden eşleştirme gerekecek.')){clear();msg('Tarayıcı bağlantısı kaldırıldı. Bilgisayardaki program ayrıca kaldırılabilir.')}};
+ async function send(action,extra={}){
+  if(!online||working)return;working=true;controls(true);
+  try{await call(action,extra);msg('İstek sıraya alındı. Bilgisayardan onay bekleniyor.');if(action==='schedule')editing=false;if(action==='revoke'){clear();msg('Yetki kaldırma isteği gönderildi. Bilgisayarda alınırsa program duracak.')}}catch(e){msg(e.message)}
+  finally{working=false;refresh()}
+ }
+ document.querySelectorAll('[data-rc]').forEach(b=>b.onclick=()=>{const a=b.dataset.rc;if(a==='cancel'||confirm(({lock:'Windows kilitlensin mi?',shutdown:'Bilgisayar 45 saniye sonra kapatılsın mı?',restart:'Bilgisayar 45 saniye sonra yeniden başlatılsın mı?'})[a]))send(a)});
+ $('rcSchedule').oninput=()=>editing=true;
+ $('rcSchedule').onsubmit=e=>{e.preventDefault();send('schedule',{schedule:{enabled:$('rcEnabled').checked,time:$('rcTime').value,action:$('rcAction').value}})};
+ $('rcRevoke').onclick=()=>{if(confirm('Bilgisayarın uzaktan kontrol yetkisi ve zamanlayıcısı kaldırılacak.'))send('revoke')};
+ visible();controls(true);if(device)refresh();setInterval(()=>{if(!pair.closest('section').hidden&&!document.hidden)refresh()},4000);
 }
 initRemote();
 
+
 submit()
+
