@@ -98,16 +98,22 @@ function initRemote(){
   const d=await r.json();if(!r.ok)throw Error(d.error||'İşlem başarısız.');return d
  }
  function controls(disabled){document.querySelectorAll('[data-rc]').forEach(b=>b.disabled=disabled);$('rcSchedule').querySelector('button').disabled=disabled;$('rcRevoke').disabled=disabled}
- function visible(){for(const id of ['rcDevice','rcSchedule','rcHistoryBox'])$(id).hidden=!device}
+ function saveDevice(){try{localStorage.setItem(key,JSON.stringify(device));return true}catch{return false}}
+ function showCode(){const box=$('rcCodeBox');if(!box)return;box.hidden=!device;if(!device)return;
+  $('rcCode').value=device.code||'Önceki kod kaydedilmemiş';
+  if($('rcDeviceId'))$('rcDeviceId').value=device.id;
+  if($('rcCodeStatus'))$('rcCodeStatus').textContent=device.paired?'Cihaz eşleştirildi. Bu kod artık kullanılamaz; kayıt korunur.':device.expires&&Date.now()>=device.expires?'Kodun süresi doldu. Yalnızca ilk eşleştirme için yeni kod oluştur.':device.code?'Kod ilk bağlantı için 10 dakika geçerlidir. Kimseyle paylaşma.':'Cihaz bağlantısı kayıtlı. Yeni kod gerekmez.';
+ }
+ function visible(){for(const id of ['rcDevice','rcSchedule','rcHistoryBox'])$(id).hidden=!device;showCode()}
  async function refresh(){
   visible();if(!device||working)return;working=true;
   try{
-   const d=await call('status');online=d.online===true;
-   $('rcName').textContent=d.name||'Bilgisayarım';$('rcStatus').textContent=online?'● Çevrimiçi · '+d.desktop:d.waiting?'Eşleştirme bekleniyor':'● Bağlantı yok';
+   const d=await call('status');online=d.online===true;if(online&&(!device.paired||device.name!==d.name)){device.paired=true;device.name=d.name||'Bilgisayarım';saveDevice()}showCode();
+   $('rcName').textContent=d.name||device.name||'Bilgisayarım';$('rcStatus').textContent=online?'● Çevrimiçi · '+d.desktop:d.waiting?'Eşleştirme bekleniyor':'● Bağlantı yok';
    $('rcPending').textContent=d.pending?'Bekleyen işlem: '+(d.pending.action==='shutdown'?'Kapatma':'Yeniden başlatma')+' · '+Math.max(0,Math.ceil(d.pending.at-Date.now()/1000))+' sn':d.command?'Komut iletiliyor…':d.last?(d.last.ok?'Son istek kabul edildi':'Son istek başarısız veya süresi doldu'):'';
    if(!editing&&d.schedule){$('rcEnabled').checked=d.schedule.enabled;$('rcTime').value=d.schedule.time;$('rcAction').value=d.schedule.action}
    $('rcHistory').replaceChildren();for(const e of d.events||[])row('rcHistory',e.text,when(e.time));
-   if(online)$('rcCodeBox').hidden=true;
+   showCode();
    controls(!online||!!d.command);
   }catch(e){online=false;controls(true);$('rcStatus').textContent='Bağlantı yok';msg(e.message)}
   finally{working=false}
@@ -115,7 +121,7 @@ function initRemote(){
  function clear(){try{localStorage.removeItem(key)}catch{}device=null;online=false;$('rcCodeBox').hidden=true;visible();controls(true)}
  pair.onclick=async()=>{
   if(working)return;if(device&&!confirm('Mevcut tarayıcı bağlantısı değişecek. Devam edilsin mi?'))return;
-  working=true;try{const d=await call('pair');const next={id:d.id,key:d.key};localStorage.setItem(key,JSON.stringify(next));device=next;$('rcCode').value=d.code;$('rcCodeBox').hidden=false;msg('Kodu Windows kurulum ekranına gir.');visible()}catch(e){msg(e.message)}finally{working=false;refresh()}
+  working=true;try{const d=await call('pair');const next={id:d.id,key:d.key,code:d.code,expires:d.expires,paired:false};device=next;const saved=saveDevice();msg(saved?'Kod ve cihaz kaydı kaydedildi. Kodu Windows kurulum ekranına gir.':'Tarayıcı kayıt izni vermedi. Sayfayı kapatmadan eşleştir.');visible()}catch(e){msg(e.message)}finally{working=false;refresh()}
  };
  $('rcCode').onclick=e=>e.target.select();
  $('rcForget').onclick=()=>{if(confirm('Bu tarayıcıdaki kontrol anahtarı silinecek. Yeniden eşleştirme gerekecek.')){clear();msg('Tarayıcı bağlantısı kaldırıldı. Bilgisayardaki program ayrıca kaldırılabilir.')}};
