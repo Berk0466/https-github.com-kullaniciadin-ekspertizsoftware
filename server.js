@@ -1,6 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import {randomBytes,createHash} from 'node:crypto';
+import {randomBytes,createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {enabled,read,write,remove} from './storage.js';
 const test=process.env.NODE_ENV==='test'&&!process.env.RENDER;
 const cf=test?'http://127.0.0.1:10011':'https://ekspertizsoftware.pages.dev';
@@ -15,7 +15,7 @@ const remote=(path,opts={})=>fetch(cf+path,{redirect:'manual',signal:AbortSignal
 async function legacy(){
  const r=await remote('/durum');if(!r.ok)throw Error();
  const v=await r.json();requireOk(typeof v.open==='boolean','İndirme durumu alınamadı.',503);
- return {...defaults,note:clean(v.note,250),mode:v.open?'public':'closed'}
+ return {...defaults,note:clean(v.note,250),mode:'closed'}
 }
 let queue=Promise.resolve(),cache;
 function exclusive(fn){const p=queue.then(fn);queue=p.catch(()=>{});return p}
@@ -34,7 +34,8 @@ async function save(d){await write('settings.json',JSON.stringify(d),true);cache
 const active=d=>d.files.find(f=>f.id===d.site.active);
 function publicData(d){
  const s=d.site,f=active(d);
- return {...s,open:s.mode==='public'&&!s.maintenance,version:f.version,size:f.size,ext:f.ext,notes:f.notes,sha:f.sha}
+ const mode=f.id==='legacy'?'closed':s.mode;
+ return {...s,mode,open:mode==='public'&&!s.maintenance,version:f.version,size:f.size,ext:f.ext,notes:f.notes,sha:f.sha}
 }
 function view(d){return {...d,enabled,licenses:d.licenses.map(({digest,...l})=>l)}}
 async function bytes(f){
@@ -65,7 +66,7 @@ async function change(req,c,cookie){
  const d=await load(),s=d.site;let key,dispose;
  requireOk(Object.hasOwn(messages,c.action));requireOk(d.rev===c.rev,'Panel başka bir yerde değişti. Sayfayı yenileyin.',409);
  if(!enabled){
-  requireOk(c.action==='site'&&['public','closed'].includes(c.mode),'Kalıcı depolama bağlantısı gerekiyor.',409);
+  requireOk(c.action==='site'&&c.mode==='closed','Kalıcı depolama bağlantısı gerekiyor.',409);
   const r=await remote('/kaydet',{method:'POST',headers:{cookie,origin:cf,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({note:clean(c.note,250),open:c.mode==='public'?'yes':'no'})});
   requireOk(r.status===303&&r.headers.get('location')==='/panel?kayit=1','Kayıt başarısız.',503);
   s.mode=c.mode;s.note=c.note;return view(d)
@@ -113,14 +114,104 @@ async function change(req,c,cookie){
   if(c.action==='extend'){requireOk(Number.isInteger(c.days)&&c.days>0&&c.days<=3650);l.expires=Math.max(Date.now(),l.expires)+86400000*c.days}
   if(c.action==='order'){requireOk(Number.isSafeInteger(c.cents)&&c.cents>0&&c.cents<1e10);d.orders.unshift({id:l.id,cents:c.cents,at:date()})}
  }
- if(d.site.active==='legacy'&&d.site.mode!=='closed'){
-  requireOk(d.site.mode==='public'&&(await legacy()).mode==='public','Eski sürüm ayrı bir sunucuda korunuyor. Yeni bir müşteri paketi yükleyip etkinleştirin.')
- }
+ if(d.site.active==='legacy'&&d.site.mode!=='closed')requireOk(false,'Eski sürüm kaldırıldı. Yeni müşteri paketi yükleyip etkinleştirin.');
  d.rev++;d.log.unshift({at:date(),msg:messages[c.action]});d.log=d.log.slice(0,80);
  await save(d);
  if(dispose)await remove(dispose).catch(()=>{});
  return {...view(d),key}
 }
+// BS Remote Control v1.1. Commands are allowlisted; no shell or file access.
+const rcKey=process.env.BS_REMOTE_SIGNING_KEY||'';
+const rcEnabled=/^[0-9a-f]{64}$/.test(rcKey);
+const rcPairs=new Map(),rcDevices=new Map(),rcRevoked=new Set();
+const rcNow=()=>Date.now();
+const rcHash=x=>hash(x);
+function rcSign(value){return createHmac('sha256',rcKey).update(value).digest('base64url')}
+function rcEqual(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;return timingSafeEqual(Buffer.from(a),Buffer.from(b))}
+function rcToken(d){
+ const payload=Buffer.from(JSON.stringify({id:d.id,control:d.control,exp:rcNow()+180*86400000})).toString('base64url');
+ return payload+'.'+rcSign(payload)
+}
+function rcVerify(t){
+ try{
+  if(!rcEnabled||typeof t!=='string'||t.length>1024)return null;
+  const [p,s,...rest]=t.split('.');if(rest.length||!p||!s||!rcEqual(s,rcSign(p)))return null;
+  const d=JSON.parse(Buffer.from(p,'base64url').toString());
+  if(!/^[0-9a-f]{32}$/.test(d.id)||!/^[0-9a-f]{64}$/.test(d.control)||d.exp<=rcNow()||rcRevoked.has(d.id))return null;
+  return d
+ }catch{return null}
+}
+function rcSchedule(v){
+ return v&&typeof v.enabled==='boolean'&&typeof v.time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.time)&&['lock','shutdown','restart'].includes(v.action)
+}
+function rcTrim(){
+ const now=rcNow();
+ for(const [key,p] of rcPairs)if(p.expires<=now)rcPairs.delete(key);
+ for(const [id,d] of rcDevices)if(now-d.seen>86400000)rcDevices.delete(id)
+}
+async function rcDevice(req,path){
+ requireOk(rcEnabled,'Bilgisayar kontrolü hazır değil.',503);rcTrim();
+ requireOk(req.headers['content-type']==='application/json','JSON gerekli.',415);
+ const c=JSON.parse((await body(req,24000)).toString());
+ if(path==='/remote/device/pair'){
+  limit(req);requireOk(typeof c.code==='string'&&c.code.length<=80,'Kod geçersiz.',401);
+  const key=rcHash(c.code.trim()),p=rcPairs.get(key);
+  requireOk(p&&p.expires>rcNow(),'Kod geçersiz veya süresi dolmuş.',401);
+  rcPairs.delete(key);
+  const d={id:p.id,control:p.control,name:clean(c.name,60)||'Bilgisayarım',seen:rcNow()-1000,desktop:'Bağlanıyor',events:[],schedule:null,pending:null,command:null};
+  rcDevices.set(d.id,d);return {id:d.id,token:rcToken(d)}
+ }
+ requireOk(path==='/remote/device/poll','Bulunamadı.',404);
+ const auth=req.headers.authorization||'',t=auth.startsWith('Bearer ')?rcVerify(auth.slice(7)):null;
+ requireOk(t,'Cihaz yetkisi geçersiz.',401);
+ const now=rcNow();let d=rcDevices.get(t.id);
+ if(!d){requireOk(rcDevices.size<100,'Cihaz sınırı.',429);d={id:t.id,control:t.control,name:'Bilgisayarım',seen:0,command:null};rcDevices.set(t.id,d)}
+ requireOk(rcEqual(d.control,t.control),'Cihaz yetkisi geçersiz.',401);
+ requireOk(now-d.seen>=1000,'Çok sık istek.',429);
+ d.seen=now;d.name=typeof c.name==='string'?c.name.slice(0,60):d.name;d.desktop=typeof c.desktop==='string'?c.desktop.slice(0,80):'Bilinmiyor';
+ d.schedule=rcSchedule(c.schedule)?{enabled:c.schedule.enabled,time:c.schedule.time,action:c.schedule.action}:null;
+ d.pending= c.pending&&['shutdown','restart'].includes(c.pending.action)&&Number.isFinite(c.pending.at)?{action:c.pending.action,at:c.pending.at}:null;
+ d.events=Array.isArray(c.events)?c.events.slice(0,25).filter(e=>e&&typeof e.text==='string'&&typeof e.time==='string').map(e=>({text:e.text.slice(0,180),time:e.time.slice(0,40)})):[];
+ if(d.command&&c.ack?.id===d.command.id&&d.command.delivered&&typeof c.ack.ok==='boolean'){
+  d.last={action:d.command.action,ok:c.ack.ok,at:now};d.command=null
+ }
+ if(d.command&&d.command.expires<=now){d.last={action:d.command.action,ok:false,at:now,expired:true};d.command=null}
+ let command=null;
+ if(d.command&&!d.command.delivered){
+  d.command.delivered=true;command={id:d.command.id,action:d.command.action,schedule:d.command.schedule}
+  if(command.action==='revoke'){rcRevoked.add(d.id);rcDevices.delete(d.id)}
+ }
+ return {command}
+}
+async function rcAdmin(req){
+ requireOk(rcEnabled,'Bilgisayar kontrolü sunucu ayarı bekliyor.',503);
+ requireOk(req.headers['content-type']==='application/json','JSON gerekli.',415);rcTrim();
+ const c=JSON.parse((await body(req,8192)).toString());
+ if(c.action==='pair'){
+  limit(req);requireOk(rcPairs.size<30,'Çok fazla eşleştirme isteği.',429);
+  const id=uuid(),code=randomBytes(18).toString('base64url'),key=randomBytes(32).toString('hex'),expires=rcNow()+10*60000;
+  rcPairs.set(rcHash(code),{id,control:rcHash(key),expires});
+  return {id,code,key,expires}
+ }
+ requireOk(/^[0-9a-f]{32}$/.test(c.id||'')&&/^[0-9a-f]{64}$/.test(c.key||''),'Önce cihaz eşleştirin.',400);
+ const d=rcDevices.get(c.id),p=[...rcPairs.values()].find(x=>x.id===c.id);
+ if(!d){
+  if(p)requireOk(rcEqual(p.control,rcHash(c.key)),'Yetki yok.',403);
+  if(c.action==='status')return {online:false,waiting:!!p};
+  requireOk(false,'Bilgisayar henüz bağlı değil.',409)
+ }
+ requireOk(rcEqual(d.control,rcHash(c.key)),'Yetki yok.',403);
+ const online=rcNow()-d.seen<30000;
+ if(d.command&&d.command.expires<=rcNow()){d.last={action:d.command.action,ok:false,at:rcNow(),expired:true};d.command=null}
+ if(c.action==='status')return {online,name:d.name,desktop:d.desktop,seen:d.seen,schedule:d.schedule,pending:d.pending,events:d.events,last:d.last,command:d.command?{action:d.command.action,delivered:d.command.delivered}:null};
+ requireOk(online,'Bilgisayar çevrimdışı.',409);
+ requireOk(['lock','shutdown','restart','cancel','schedule','revoke'].includes(c.action),'Geçersiz işlem.');
+ if(d.command&&d.command.expires>rcNow())requireOk(false,'Önceki istek henüz tamamlanmadı.',409);
+ if(c.action==='schedule')requireOk(rcSchedule(c.schedule),'Geçersiz zamanlayıcı.');
+ d.command={id:uuid(),action:c.action,schedule:c.action==='schedule'?{enabled:c.schedule.enabled,time:c.schedule.time,action:c.schedule.action}:undefined,expires:rcNow()+25000,delivered:false};
+ return {ok:true}
+}
+
 http.createServer(async(req,res)=>{
  const path=req.url.split('?')[0],post=req.method==='POST',json='application/json',html='text/html; charset=utf-8';
  function send(code,b,type=json,headers={}){
@@ -129,6 +220,7 @@ http.createServer(async(req,res)=>{
  }
  try{
   if(!post&&!['GET','HEAD'].includes(req.method))return send(405,{});
+  if(post&&['/remote/device/pair','/remote/device/poll'].includes(path))return send(200,await rcDevice(req,path));
   if(post)requireOk(req.headers.origin===(test?'http://':'https://')+req.headers.host,'İstek reddedildi.',403);
   if(!post){
    if(path==='/healthz')return send(200,'OK','text/plain');
@@ -138,6 +230,7 @@ http.createServer(async(req,res)=>{
   }
   if((!post&&path==='/ekspertiz.zip')||(post&&path==='/indir')){
    const d=await exclusive(load),s=d.site,f=active(d);
+   requireOk(f.id!=='legacy','Eski dosya siteden kaldırıldı.',410);
    requireOk(!s.maintenance&&s.mode!=='closed','İndirme kapalı.',403);
    if(s.mode==='licensed'){
     requireOk(post,'Lisans gerekli.',403);limit(req);
@@ -160,11 +253,12 @@ http.createServer(async(req,res)=>{
    requireOk([401,429].includes(r.status),'Giriş hizmeti yanıt vermedi.',503);
    return send(303,'',html,{Location:'/panel?hata='+r.status})
   }
-  if(!((!post&&path==='/panel')||path==='/admin'||(post&&path==='/upload')))return send(404,{error:'Bulunamadı'});
+  if(!((!post&&path==='/panel')||path==='/admin'||(post&&path==='/remote/admin')||(post&&path==='/upload')))return send(404,{error:'Bulunamadı'});
   const check=cookie?await remote('/panel',{headers:{cookie}}):null;
   const ok=check?.ok&&(await check.text()).includes('action="/cikis"');
   if(path==='/panel')return send(200,assets[ok?'panel.html':'login.html'],html,{'X-Robots-Tag':'noindex'});
   requireOk(ok,'Oturum süresi doldu. Tekrar giriş yapın.',401);
+  if(post&&path==='/remote/admin')return send(200,await rcAdmin(req));
   if(!post)return send(200,view(await exclusive(load)));
   if(path==='/upload'){
    requireOk(!uploading,'Başka bir yükleme sürüyor.',409);
@@ -179,3 +273,4 @@ http.createServer(async(req,res)=>{
   send(e.status||503,{error:message})
  }
 }).listen(Number(process.env.PORT||10000),'0.0.0.0')
+
