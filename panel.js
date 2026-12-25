@@ -27,7 +27,7 @@ $('search').oninput=renderUsers;
 function render(d){
  data=d;$('workspace').hidden=false;$('setup').hidden=d.enabled;$('storage').textContent=d.enabled?'DEPO BAĞLI':'TEMEL MOD';
  const s=d.site,f=d.files.find(x=>x.id===s.active);
- $('headline').textContent='Windows • v'+f.version;
+ $('headline').textContent=f?'Windows • v'+f.version:'Windows • Sürüm seçilmedi';
  $('state').textContent=s.maintenance?'Bakım modu açık':({public:'Herkese açık',licensed:'Anahtarla indirme',closed:'İndirme kapalı'})[s.mode];
  for(const id of ['metrics','logs','all','files','orders','images'])$(id).replaceChildren();
  for(const [t,n] of [['İndirme',Object.values(d.downloads).reduce((a,b)=>a+b,0)],['Aktif anahtar',d.licenses.filter(l=>!l.blocked&&l.expires>Date.now()).length],['Toplam tahsilat',money(d.orders.reduce((a,b)=>a+b.cents,0))]]){
@@ -84,4 +84,20 @@ $('edit').onsubmit=e=>{e.preventDefault();const c=Object.fromEntries(new FormDat
 $('upload').onsubmit=e=>{e.preventDefault();const {file,version,notes}=Object.fromEntries(new FormData(e.target));if(file.size>48*1048576)return alert('En fazla 48 MB yüklenebilir.');submit({action:'upload',version,notes,ext:file.name.split('.').pop().toLowerCase()},file)};
 $('add').onsubmit=e=>{e.preventDefault();const {name,days}=Object.fromEntries(new FormData(e.target));submit({action:'add',name,days:+days})};
 $('undo').onclick=()=>confirm('Önceki içerik geri alınacak ve indirme kapatılacak. Devam edilsin mi?')&&submit({action:'restore'});
+
+function initRemote(){
+ const form=$('remoteForm');if(!form)return;
+ const input=$('remoteUrl'),link=$('remoteOpen'),status=$('remoteStatus'),key='bs-remote-private-url-v1';
+ function checked(value){
+  const u=new URL(value.trim());
+  if(u.protocol!=='https:'||!u.hostname.endsWith('.ts.net')||u.port!=='8443'||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Kurulumun verdiği https://…ts.net:8443/ adresini gir.');
+  return u.href;
+ }
+ function show(u){input.value=u;link.href=u;link.hidden=false;status.textContent='Özel bağlantı hazır. Bilgisayarın ve Tailscale bağlantısının açık olması gerekir.'}
+ try{const v=localStorage.getItem(key);if(v)show(checked(v))}catch{status.textContent='Kaydedilmiş adres okunamadı.'}
+ form.onsubmit=e=>{e.preventDefault();try{const u=checked(input.value);show(u);try{localStorage.setItem(key,u)}catch{status.textContent='Bağlantı hazır; tarayıcı adresi kalıcı kaydedemedi.'}}catch(err){status.textContent=err.message;link.hidden=true;link.removeAttribute('href')}};
+ $('remoteClear').onclick=()=>{try{localStorage.removeItem(key)}catch{}input.value='';link.removeAttribute('href');link.hidden=true;status.textContent='Adres kaldırıldı.'};
+}
+initRemote();
+
 submit()
